@@ -1,0 +1,6 @@
+# never publish user's machine stuff
+*.log
+*.bib
+.env
+credentials*
+*.token

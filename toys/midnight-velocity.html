@@ -1,0 +1,119 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>MIDNIGHT VELOCITY</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#05060d;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;-webkit-user-select:none;user-select:none}
+#gl,#fx{position:absolute;inset:0;width:100%;height:100%;display:block}
+#fx{pointer-events:none;z-index:4}
+.hidden{display:none!important}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 32%,rgba(30,17,66,.45),rgba(3,4,12,.88) 72%);z-index:10;transition:opacity .9s}
+#menu.fade{opacity:0;pointer-events:none}
+.kicker{letter-spacing:.62em;font-size:.7rem;color:#5fd8ff;text-transform:uppercase;margin-bottom:16px;text-indent:.62em}
+h1.title{font-size:min(9vw,80px);font-weight:200;letter-spacing:.28em;color:#fff;text-shadow:0 0 34px rgba(122,67,255,.9),0 0 96px rgba(41,188,255,.4);padding-left:.28em;line-height:1.07;text-align:center}
+h1.title b{font-weight:700;background:linear-gradient(92deg,#ff3d6e,#c44dff,#37d6ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.rule{width:min(52vw,480px);height:1px;margin:28px 0;background:linear-gradient(90deg,transparent,rgba(120,200,255,.7),transparent)}
+.startbtn{cursor:pointer;border:1px solid rgba(140,220,255,.45);color:#e8f6ff;font-size:.95rem;letter-spacing:.4em;padding:16px 46px;background:rgba(30,60,90,.18);border-radius:2px;text-transform:uppercase;transition:.25s;text-indent:.4em;font-family:inherit}
+.startbtn:hover{background:rgba(70,180,255,.22);box-shadow:0 0 34px rgba(70,190,255,.3),inset 0 0 18px rgba(70,190,255,.16)}
+.ctrls{margin-top:36px;display:grid;grid-template-columns:auto auto;gap:8px 28px;font-size:.74rem;color:#8fa3bd;letter-spacing:.14em}
+.ctrls b{color:#d7ecff;font-weight:500;text-align:right}
+.hs{margin-top:30px;font-size:.72rem;letter-spacing:.3em;color:#6f86a6;text-transform:uppercase}
+.hs span{color:#ffd166}
+#hud{position:absolute;inset:0;z-index:5;pointer-events:none;color:#dceeff}
+#speedbox{position:absolute;right:34px;bottom:28px;text-align:right}
+#spd{font-size:72px;font-weight:100;line-height:.9;text-shadow:0 0 26px rgba(90,210,255,.5)}
+#speedbox small{font-size:.68rem;letter-spacing:.4em;color:#7d94b3;display:block;margin-top:8px}
+#distbox{position:absolute;left:34px;top:26px;font-size:.7rem;letter-spacing:.28em;color:#9db6d4;text-transform:uppercase}
+#distbox b{display:block;font-size:1.5rem;font-weight:300;color:#fff;letter-spacing:.1em;margin-top:3px}
+#scorebox{position:absolute;right:34px;top:26px;text-align:right;font-size:.7rem;letter-spacing:.28em;color:#9db6d4;text-transform:uppercase}
+#scorebox b{display:block;font-size:1.5rem;font-weight:300;color:#ffd166;margin-top:3px}
+#boostwrap{position:absolute;left:50%;transform:translateX(-50%);bottom:34px;width:min(42vw,420px)}
+#boostlbl{font-size:.58rem;letter-spacing:.5em;color:#7d94b3;text-align:center;margin-bottom:7px;text-transform:uppercase}
+#boostbar{height:5px;background:rgba(120,160,220,.14);border-radius:3px;overflow:hidden}
+#boostfill{height:100%;width:60%;background:linear-gradient(90deg,#2bd7ff,#7a5cff);border-radius:3px;box-shadow:0 0 14px rgba(64,205,255,.8)}
+#gear{position:absolute;left:34px;bottom:28px;font-size:.68rem;letter-spacing:.3em;color:#7d94b3;text-transform:uppercase}
+#gear b{font-size:1.7rem;font-weight:200;color:#fff;display:block;margin-top:2px}
+#nearmiss{position:absolute;left:50%;top:26%;transform:translateX(-50%);font-size:.9rem;letter-spacing:.5em;color:#8ef3ff;text-shadow:0 0 18px rgba(80,230,255,.9);opacity:1;transition:opacity .4s;text-transform:uppercase}
+#nearmiss.off{opacity:0}
+#flash{position:absolute;inset:0;background:#ff2b3f;opacity:0;z-index:6;pointer-events:none}
+#over{position:absolute;inset:0;z-index:9;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 45%,rgba(90,10,30,.3),rgba(2,3,10,.94) 78%)}
+#over h2{font-size:min(6vw,46px);font-weight:100;letter-spacing:.4em;color:#ff5d7a;text-shadow:0 0 30px rgba(255,60,110,.8);padding-left:.4em}
+.ostats{margin:38px 0;display:flex;gap:64px;text-align:center}
+.ostats div{font-size:.64rem;letter-spacing:.3em;color:#7d94b3;text-transform:uppercase}
+.ostats b{display:block;font-size:1.9rem;font-weight:200;color:#fff;margin-top:8px;letter-spacing:.05em}
+#errbox{position:absolute;left:0;top:0;z-index:99;background:#a8123a;color:#fff;font:12px monospace;padding:6px 10px;max-width:100vw;display:none;white-space:pre-wrap}
+</style></head><body>
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="distbox">Distance<b id="dist">0.0 KM</b></div>
+  <div id="scorebox">Score<b id="score">0</b></div>
+  <div id="nearmiss" class="off"></div>
+  <div id="gear">Gear<b id="gearv">N</b></div>
+  <div id="speedbox"><span id="spd">0</span><small>KM/H</small></div>
+  <div id="boostwrap"><div id="boostlbl">Nitrous &mdash; Space</div><div id="boostbar"><div id="boostfill"></div></div></div>
+</div>
+<div id="flash"></div>
+
+<div id="menu">
+  <span class="kicker">Neon-Tokyo Highway Protocol</span>
+  <h1 class="title">MIDNIGHT<br><b>VELOCITY</b></h1>
+  <div class="rule"></div>
+  <button id="start" class="startbtn">Ignition</button>
+  <div class="ctrls">
+    <b>W / &uarr;</b><span>Throttle</span>
+    <b>S / &darr;</b><span>Brake</span>
+    <b>A D / &larr; &rarr;</b><span>Steer</span>
+    <b>A/D at speed</b><span>Grip breaks into a drift</span>
+    <b>SPACE</b><span>Nitrous boost</span>
+  </div>
+  <div class="hs">Best &mdash; <span id="hiscore">0</span></div>
+</div>
+
+<div id="over" class="hidden">
+  <h2>SIGNAL LOST</h2>
+  <div class="ostats">
+    <div>Distance<b id="odist">0 KM</b></div>
+    <div>Near misses<b id="onm">0</b></div>
+    <div>Score<b id="oscore">0</b></div>
+  </div>
+  <button id="restart" class="startbtn">Reboot Drive</button>
+</div>
+<div id="errbox"></div>
+
+<script>"use strict";
+window.addEventListener('error',e=>{const b=document.getElementById('errbox');b.style.display='block';b.textContent+='ERR: '+e.message+' @line '+e.lineno+'\n';document.title='ERR: '+e.message;});
+
+/* ================= setup ================= */
+const canvas=document.getElementById('gl'),fxcv=document.getElementById('fx');
+const gl=canvas.getContext('webgl2',{antialias:true,powerPreference:'high-performance'});
+if(!gl){document.body.innerHTML='<p style="color:#fff;padding:40px">WebGL2 not available</p>';throw new Error('no webgl2');}
+const fx=fxcv.getContext('2d');
+let W=1,H=1,DPR=1;
+function resize(){DPR=Math.min(devicePixelRatio||1,1.75);W=innerWidth;H=innerHeight;
+  canvas.width=W*DPR|0;canvas.height=H*DPR|0;fxcv.width=W*DPR|0;fxcv.height=H*DPR|0;}
+addEventListener('resize',resize);resize();
+
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, lerp=(a,b,t)=>a+(b-a)*t;
+
+/* ================= track (z = distance along highway) ================= */
+let runSeed=Math.random()*100;
+function amp(z){return clamp(z/4200,.12,1);}
+function curveX(z){const a=amp(z);return a*(7.5*Math.sin(z*.0113+runSeed)+4.5*Math.sin(z*.029+runSeed*2+1.7)+2.*Math.sin(z*.0673+4.2));}
+function curveSlope(z){return curveX(z+.5)-curveX(z-.5);}
+function hillY(z){return 1.8*Math.sin(z*.0085+runSeed)+1.*Math.sin(z*.0231+2.6);}
+
+/* ================= matrices (column-major) ================= */
+function mPersp(o,fov,asp,n,r){const t=1/Math.tan(fov/2);o.fill(0);o[0]=t/asp;o[5]=t;o[10]=(r+n)/(n-r);o[11]=2*r*n/(n-r);o[15]=1;return o;}
+function mLook(o,ex,ey,ez,cx,cy,cz){
+  let zx=ex-cx,zy=ey-cy,zz=ez-cz,l=Math.hypot(zx,zy,zz)||1;zx/=l;zy/=l;zz/=l;
+  let xx=-zz,xz=zx;l=Math.hypot(xx,xz);if(l<1e-5){xx=1;xz=0;l=1;}else{xx/=l;xz/=l;}
+  const yx=zy*xz,yy2=zz*xx-zx*xz,y3=-zy*xx;
+  o[0]=xx;o[1]=yx;o[2]=zx;o[3]=0;
+  o[4]=xy_;o.length=o.length;return lookB(o,ex,ey,ez,zx,zy,zz);
+}
+function lookB(o){return o;} // unused shim replaced below
+
+</script>
+</body></html>

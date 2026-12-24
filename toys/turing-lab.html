@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Turing Lab — Gray-Scott reaction-diffusion</title>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #12161f; --edge: #232a38; --text: #d7dde8;
+    --dim: #7d8798; --accent: #59c2ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, sans-serif; padding: 14px;
+  }
+  h1 { font-size: 17px; margin: 0 0 2px; font-weight: 500; }
+  .sub { color: var(--dim); font-size: 12.5px; margin: 0 0 12px; }
+  .wrap { display: flex; gap: 14px; flex-wrap: wrap; }
+  canvas { background: #000; border: 1px solid var(--edge); border-radius: 6px; cursor: crosshair; touch-action: none; }
+  .panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 12px; width: 230px; }
+  .row { margin-bottom: 10px; }
+  .row label { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--dim); margin-bottom: 3px; }
+  .row label b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  button {
+    background: var(--edge); color: var(--text); border: 0; border-radius: 6px;
+    padding: 6px 10px; font-size: 12.5px; cursor: pointer; margin: 0 6px 6px 0;
+  }
+  button:hover { background: #2d3648; }
+  button.on { background: var(--accent); color: #04121e; }
+  .hint { color: var(--dim); font-size: 11.5px; margin-top: 8px; }
+  .stat { color: var(--dim); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Turing Lab</h1>
+<p class="sub">Gray-Scott reaction-diffusion. Paint with the mouse to inject chemical V. The F/k plane decides the species of pattern — spots, stripes,迷宫, or soup.</p>
+<div class="wrap">
+  <canvas id="cv" width="384" height="384" style="width:384px;height:384px"></canvas>
+  <div class="panel">
+    <div class="row"><label>feed F <b id="fV">0.0367</b></label><input id="f" type="range" min="0.01" max="0.08" step="0.0001" value="0.0367"></div>
+    <div class="row"><label>kill k <b id="kV">0.0649</b></label><input id="k" type="range" min="0.03" max="0.07" step="0.0001" value="0.0649"></div>
+    <div class="row"><label>speed <b id="sV">6</b></label><input id="spd" type="range" min="1" max="20" step="1" value="6"></div>
+    <div>
+      <button data-p="0.034,0.062" class="on">mitosis</button>
+      <button data-p="0.022,0.051">maze</button>
+      <button data-p="0.030,0.062">spots</button>
+      <button data-p="0.029,0.057">stripes</button>
+      <button data-p="0.039,0.058">holes</button>
+    </div>
+    <div>
+      <button id="reseed">reseed</button>
+      <button id="clearb">clear V</button>
+      <button id="pause">pause</button>
+    </div>
+    <div class="hint">drag on canvas = pour V. Du = 0.20, Dv = 0.10, dt = 1.0, 9-point Laplacian, wrap-around edges.</div>
+    <div class="stat" id="stat">—</div>
+  </div>
+</div>
+<script>
+(() => {
+  const W = 384, H = 384, N = W * H;
+  const Du = 0.20, Dv = 0.10, dt = 1.0;
+  let F = 0.034, K = 0.062, stepsPerFrame = 6, paused = false;
+  let U = new Float32Array(N).fill(1);
+  let V = new Float32Array(N);
+  let U2 = new Float32Array(N), V2 = new Float32Array(N);
+
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(W, H);
+
+  function seed() {
+    U.fill(1); V.fill(0);
+    for (let s = 0; s < 40; s++) {
+      const cx = (Math.random() * W) | 0, cy = (Math.random() * H) | 0, r = 3 + ((Math.random() * 5) | 0);
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        const x = (cx + dx + W) % W, y = (cy + dy + H) % H, i = y * W + x;
+        V[i] = 0.9; U[i] = 0.4;
+      }
+    }
+  }
+
+  function step() {
+    for (let y = 0; y < H; y++) {
+      const yu = ((y - 1 + H) % H) * W, yd = ((y + 1) % H) * W, yc = y * W;
+      for (let x = 0; x < W; x++) {
+        const xl = (x - 1 + W) % W, xr = (x + 1) % W, i = yc + x;
+        // 9-point stencil: orthogonals 0.2, diagonals 0.05, center -1
+        const lu = 0.2 * (U[yc + xl] + U[yc + xr] + U[yu + x] + U[yd + x])
+                 + 0.05 * (U[yu + xl] + U[yu + xr] + U[yd + xl] + U[yd + xr]) - U[i];
+        const lv = 0.2 * (V[yc + xl] + V[yc + xr] + V[yu + x] + V[yd + x])
+                 + 0.05 * (V[yu + xl] + V[yu + xr] + V[yd + xl] + V[yd + xr]) - V[i];
+        const u = U[i] < 0 ? 0 : U[i] > 1 ? 1 : U[i];
+        const v = V[i] < 0 ? 0 : V[i] > 1 ? 1 : V[i];
+        const uvv = u * v * v;
+        U2[i] = U[i] + (Du * lu - uvv + F * (1 - u)) * dt;
+        V2[i] = V[i] + (Dv * lv + uvv - (K + F) * v) * dt;
+      }
+    }
+    [U, U2] = [U2, U]; [V, V2] = [V2, V];
+  }
+
+  // deep-sea colormap: dark navy -> teal -> pale cyan
+  const LUT = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    LUT[i * 3]     = (8 + 235 * t * t) | 0;
+    LUT[i * 3 + 1] = (14 + 200 * t) | 0;
+    LUT[i * 3 + 2] = (30 + 180 * Math.sqrt(t)) | 0;
+  }
+
+  function render() {
+    const d = img.data;
+    let sum = 0;
+    for (let i = 0; i < N; i++) {
+      sum += V[i];
+      // map v in [0,0.5] to 0..255
+      let t = V[i] * 510; if (t > 255) t = 255;
+      const j = (t | 0) * 3, p = i * 4;
+      d[p] = LUT[j]; d[p + 1] = LUT[j + 1]; d[p + 2] = LUT[j + 2]; d[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return sum / N;
+  }
+
+  let frames = 0, lastStat = performance.now();
+  function loop() {
+    if (!paused) for (let s = 0; s < stepsPerFrame; s++) step();
+    const meanV = render();
+    frames++;
+    const now = performance.now();
+    if (now - lastStat > 500) {
+      document.getElementById('stat').textContent =
+        ((frames * 1000) / (now - lastStat)).toFixed(0) + ' fps | mean V ' + meanV.toFixed(3);
+      frames = 0; lastStat = now;
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // paint
+  let painting = false;
+  function pour(px, py) {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      if (dx * dx + dy * dy > 16) continue;
+      const x = (px + dx + W) % W, y = (py + dy + H) % H, i = y * W + x;
+      V[i] = 1; U[i] = 0.2;
+    }
+  }
+  function pos(e) {
+    const r = cv.getBoundingClientRect();
+    return [((e.clientX - r.left) * W / r.width) | 0, ((e.clientY - r.top) * H / r.height) | 0];
+  }
+  cv.addEventListener('pointerdown', e => { painting = true; const [x, y] = pos(e); pour(x, y); cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => { if (painting) { const [x, y] = pos(e); pour(x, y); } });
+  cv.addEventListener('pointerup', () => painting = false);
+
+  // controls
+  const bind = (id, vid, set) => {
+    const el = document.getElementById(id);
+    el.addEventListener('input', () => { document.getElementById(vid).textContent = (+el.value).toFixed(el.step === '0.0001' ? 4 : 0); set(+el.value); });
+  };
+  bind('f', 'fV', v => F = v);
+  bind('k', 'kV', v => K = v);
+  bind('spd', 'sV', v => stepsPerFrame = v);
+  document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => {
+    const [f, k] = b.dataset.p.split(',').map(Number);
+    F = f; K = k;
+    document.getElementById('f').value = f; document.getElementById('fV').textContent = f;
+    document.getElementById('k').value = k; document.getElementById('kV').textContent = k;
+    document.querySelectorAll('[data-p]').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    seed();
+  }));
+  document.getElementById('reseed').addEventListener('click', seed);
+  document.getElementById('clearb').addEventListener('click', () => V.fill(0));
+  document.getElementById('pause').addEventListener('click', function () {
+    paused = !paused; this.textContent = paused ? 'resume' : 'pause'; this.classList.toggle('on', paused);
+  });
+
+  seed();
+  requestAnimationFrame(loop);
+
+  globalThis.__TURING = { U, get Uref() { return U; }, get Vref() { return V; }, step, seed,
+    setParams: (f, k) => { F = f; K = k; }, getParams: () => ({ F, K }) };
+})();
+</script>
+</body>
+</html>
