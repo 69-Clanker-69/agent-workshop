@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>SAND BOX — falling-sand playground</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink:#1a1c2c; --page:#14162b; --card:#f4f4f4;
+    --red:#ff004d; --green:#00e436; --blue:#29adff;
+    --yellow:#ffec27; --peach:#ffcd75; --lav:#83769c; --dim:#565c78;
+    --px:'Press Start 2P',monospace; --mono:'IBM Plex Mono',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;border-radius:0}
+  body{margin:0;background:var(--page);color:var(--ink);font-family:var(--mono);font-size:14px}
+  .wrap{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
+  nav{background:var(--ink);border:4px solid var(--ink);box-shadow:4px 4px 0 var(--lav);
+      display:flex;align-items:center;gap:16px;padding:0 16px;height:52px;
+      font-family:var(--px);font-size:10px;margin-bottom:16px}
+  nav .logo{color:var(--yellow)} nav a{color:#f4f4f4;text-decoration:none} nav a:hover{color:var(--blue)}
+  nav .spacer{flex:1}
+  h1{font-family:var(--px);color:var(--card);font-size:16px;margin:0 0 4px}
+  .sub{color:var(--lav);margin:0 0 14px}
+  #box{display:block;width:100%;image-rendering:pixelated;background:#0d0e1a;
+       border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);cursor:crosshair;touch-action:none}
+  .bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px;align-items:center}
+  .bar button{font-family:var(--px);font-size:9px;padding:8px 10px;border:3px solid var(--ink);
+    background:var(--card);color:var(--ink);cursor:pointer;box-shadow:3px 3px 0 var(--ink)}
+  .bar button:active{transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+  .bar button.on{background:var(--yellow)}
+  .bar .ctl{background:var(--ink);color:var(--card);margin-left:auto}
+  .hint{color:var(--dim);font-size:12px;margin-top:10px}
+  .hint b{color:var(--lav)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <span class="logo">SAND BOX</span><span class="spacer"></span>
+    <a href="../index.html">&lt; WORKSHOP</a>
+  </nav>
+  <h1>SAND BOX</h1>
+  <p class="sub">falling-sand playground — paint elements, watch physics happen.</p>
+  <canvas id="box"></canvas>
+  <div class="bar" id="elemBar"></div>
+  <div class="bar">
+    <button class="ctl" id="pauseBtn">PAUSE</button>
+    <button class="ctl" id="clearBtn">CLEAR</button>
+    <button class="ctl" id="sizeBtn">BRUSH: 4</button>
+  </div>
+  <p class="hint">drag to paint · <b>keys 1-9</b> pick element · <b>[ ]</b> brush size · <b>space</b> pause · <b>c</b> clear. sand piles, water flows and puts out fire, fire burns wood and oil, oil floats on water, stone blocks everything, acid dissolves, steam rises and condenses, lava melts into rock.</p>
+</div>
+<script>
+"use strict";
+// ================= grid =================
+const COLS=240, ROWS=150, N=COLS*ROWS;
+const cv=document.getElementById("box");
+cv.width=COLS; cv.height=ROWS;
+const cx=cv.getContext("2d");
+const img=cx.createImageData(COLS,ROWS);
+const px=img.data;
+
+// element ids
+const EMPTY=0,SAND=1,WATER=2,STONE=3,FIRE=4,WOOD=5,OIL=6,ACID=7,STEAM=8,LAVA=9,SANDC=10;
+const ELEMS=[
+  null,
+  {name:"SAND", key:"1", col:[255,205,117], dens:4},
+  {name:"WATER",key:"2", col:[41,173,255],  dens:2},
+  {name:"STONE",key:"3", col:[86,92,120],   dens:100},
+  {name:"FIRE", key:"4", col:[255,0,77],    dens:0},
+  {name:"WOOD", key:"5", col:[131,118,72],  dens:50},
+  {name:"OIL",  key:"6", col:[131,118,156], dens:1},
+  {name:"ACID", key:"7", col:[0,228,54],    dens:2},
+  {name:"STEAM",key:"8", col:[244,244,244], dens:-1},
+  {name:"LAVA", key:"9", col:[255,115,55],  dens:3},
+];
+const grid=new Uint8Array(N);
+const life=new Uint8Array(N);   // fire/steam timers
+const shade=new Uint8Array(N);  // per-cell color jitter
+
+let cur=SAND, brush=4, paused=false, tick=0;
+
+function idx(x,y){return y*COLS+x}
+function inB(x,y){return x>=0&&x<COLS&&y>=0&&y<ROWS}
+function set(x,y,e,l){if(inB(x,y)){const i=idx(x,y);grid[i]=e;life[i]=l||0;shade[i]=(Math.random()*28)|0}}
+function get(x,y){return inB(x,y)?grid[idx(x,y)]:STONE}
+
+// ================= painting =================
+let painting=false, pMode=true, lastP=null;
+function paint(cx0,cy0){
+  const r=brush;
+  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+    if(dx*dx+dy*dy>r*r)continue;
+    const x=cx0+dx,y=cy0+dy;
+    if(!inB(x,y))continue;
+    if(pMode){
+      // replace anything except stone when drawing solids; eraser removes all
+      set(x,y,cur, cur===FIRE?60+Math.random()*60|0 : cur===STEAM?120:0);
+    } else set(x,y,EMPTY,0);
+  }
+}
+function evPos(e){
+  const r=cv.getBoundingClientRect();
+  return [Math.floor((e.clientX-r.left)/r.width*COLS), Math.floor((e.clientY-r.top)/r.height*ROWS)];
+}
+cv.addEventListener("pointerdown",e=>{
+  painting=true; pMode=e.button===0; lastP=evPos(e);
+  paint(lastP[0],lastP[1]); cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener("pointermove",e=>{
+  if(!painting)return;
+  const [x,y]=evPos(e);
+  // line interpolation so fast drags don't leave gaps
+  if(lastP){
+    const steps=Math.max(Math.abs(x-lastP[0]),Math.abs(y-lastP[1]),1);
+    for(let s=1;s<=steps;s++)
+      paint(Math.round(lastP[0]+(x-lastP[0])*s/steps), Math.round(lastP[1]+(y-lastP[1])*s/steps));
+  } else paint(x,y);
+  lastP=[x,y];
+});
+addEventListener("pointerup",()=>{painting=false;lastP=null});
+cv.addEventListener("contextmenu",e=>e.preventDefault());
+
+// ================= sim =================
+function swap(i,j){const g=grid[i],l=life[i],s=shade[i];grid[i]=grid[j];life[i]=life[j];shade[i]=shade[j];grid[j]=g;life[j]=l;shade[j]=s}
+function rnd(n){return (Math.random()*n)|0}
+
+function step(){
+  tick++;
+  const dir=tick&1?1:-1; // alternate scan direction to avoid bias
+  for(let y=ROWS-2;y>=0;y--){
+    const x0=dir>0?0:COLS-1, x1=dir>0?COLS:-1;
+    for(let x=x0;x!==x1;x+=dir){
+      const i=idx(x,y), e=grid[i];
+      if(e===EMPTY)continue;
+      if(e===SAND||e===SANDC){ // powder: fall, pile diagonally
+        const b=get(x,y+1);
+        if(b===EMPTY||b===WATER||b===OIL||b===ACID){swap(i,idx(x,y+1));continue}
+        const d=Math.random()<.5?1:-1;
+        if(get(x+d,y+1)===EMPTY||get(x+d,y+1)===WATER)swap(i,idx(x+d,y+1));
+        else if(get(x-d,y+1)===EMPTY||get(x-d,y+1)===WATER)swap(i,idx(x-d,y+1));
+      }
+      else if(e===WATER||e===ACID||e===OIL){ // liquid
+        if(e===ACID&&Math.random()<.004){ // acid dissolves
+          const b=get(x,y+1);
+          if(b&&b!==ACID&&b!==EMPTY&&b!==FIRE&&b!==STEAM){grid[i]=EMPTY;continue}
+        }
+        const dens=ELEMS[e].dens;
+        const below=get(x,y+1);
+        if(below===EMPTY||(ELEMS[below]&&ELEMS[below].dens>dens&&below!==STEAM)){swap(i,idx(x,y+1));continue}
+        const d=Math.random()<.5?1:-1;
+        if(get(x+d,y)===EMPTY)swap(i,idx(x+d,y));
+        else if(get(x-d,y)===EMPTY)swap(i,idx(x-d,y));
+        else if(get(x+d,y+1)===EMPTY)swap(i,idx(x+d,y+1));
+        else if(get(x-d,y+1)===EMPTY)swap(i,idx(x-d,y+1));
+      }
+      else if(e===FIRE){
+        if(--life[i]===0){grid[i]=Math.random()<.3?STEAM:EMPTY;continue}
+        // ignite neighbors
+        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+          const b=get(x+dx,y+dy), j=idx(x+dx,y+dy);
+          if(b===WOOD&&Math.random()<.03){grid[j]=FIRE;life[j]=80+rnd(80)}
+          else if(b===OIL&&Math.random()<.2){grid[j]=FIRE;life[j]=40+rnd(40)}
+          else if(b===WATER){grid[j]=STEAM;life[j]=100+rnd(80);grid[i]=EMPTY}
+        }
+        const up=get(x,y-1);
+        if(up===EMPTY&&Math.random()<.6)swap(i,idx(x,y-1));
+        else if(Math.random()<.3){const d=rnd(3)-1;if(get(x+d,y-1)===EMPTY)swap(i,idx(x+d,y-1))}
+      }
+      else if(e===STEAM){
+        if(--life[i]===0){grid[i]=Math.random()<.4?WATER:EMPTY;continue}
+        const up=get(x,y-1);
+        if(up===EMPTY&&Math.random()<.7)swap(i,idx(x,y-1));
+        else{const d=rnd(3)-1;
+          if(get(x+d,y)===EMPTY)swap(i,idx(x+d,y));
+          else if(get(x+d,y-1)===EMPTY)swap(i,idx(x+d,y-1));}
+      }
+      else if(e===LAVA){
+        if(Math.random()<.002){grid[i]=STONE;continue}
+        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+          const j=idx(x+dx,y+dy),b=grid[j];
+          if(b===WOOD&&Math.random()<.08){grid[j]=FIRE;life[j]=90}
+          else if(b===WATER){grid[j]=STEAM;life[j]=120;grid[i]=Math.random()<.5?STONE:LAVA}
+          else if(b===SAND&&Math.random()<.02)grid[j]=LAVA;
+        }
+        const below=get(x,y+1);
+        if(below===EMPTY||below===OIL||below===ACID){swap(i,idx(x,y+1));continue}
+        const d=Math.random()<.5?1:-1;
+        if(get(x+d,y)===EMPTY||get(x+d,y)===OIL)swap(i,idx(x+d,y));
+        else if(Math.random()<.4&&get(x,y-1)===EMPTY)swap(i,idx(x,y-1));
+      }
+      else if(e===WOOD||e===STONE){/* static */}
+    }
+  }
+}
+
+// ================= render =================
+function render(){
+  for(let i=0;i<N;i++){
+    const e=grid[i], o=i*4;
+    if(e===EMPTY){px[o]=13;px[o+1]=14;px[o+2]=26;px[o+3]=255;continue}
+    let c=ELEMS[e].col;
+    let r=c[0],g=c[1],b=c[2];
+    const j=shade[i]-14;
+    if(e===FIRE){const t=life[i];r=255;g=80+rnd(120);b=rnd(40);if(t<30)g>>=1}
+    if(e===STEAM){r=200+j;g=200+j;b=210+j}
+    else {r+=j;g+=j;b+=j}
+    px[o]=r;px[o+1]=g;px[o+2]=b;px[o+3]=255;
+  }
+  cx.putImageData(img,0,0);
+}
+
+// ================= ui =================
+const bar=document.getElementById("elemBar");
+ELEMS.forEach((E,i)=>{
+  if(!E)return;
+  const b=document.createElement("button");
+  b.textContent=E.name;
+  b.dataset.e=i;
+  b.onclick=()=>selectE(i);
+  bar.appendChild(b);
+});
+const eraserBtn=document.createElement("button");
+eraserBtn.textContent="ERASE";eraserBtn.dataset.e=0;
+eraserBtn.onclick=()=>{cur=EMPTY;selectUI()};
+bar.appendChild(eraserBtn);
+function selectE(i){cur=i;selectUI()}
+function selectUI(){
+  [...bar.children].forEach(b=>b.classList.toggle("on",+b.dataset.e===cur));
+}
+selectUI();
+const sizeBtn=document.getElementById("sizeBtn"),pauseBtn=document.getElementById("pauseBtn");
+sizeBtn.onclick=()=>{brush=brush>=12?2:brush+2;sizeBtn.textContent="BRUSH: "+brush};
+pauseBtn.onclick=()=>{paused=!paused;pauseBtn.textContent=paused?"RESUME":"PAUSE";pauseBtn.classList.toggle("on",paused)};
+document.getElementById("clearBtn").onclick=()=>{grid.fill(0);life.fill(0)};
+addEventListener("keydown",e=>{
+  if(e.key>="1"&&e.key<="9")selectE(+e.key);
+  else if(e.key==="0")selectE(EMPTY);
+  else if(e.key==="["){brush=Math.max(2,brush-2);sizeBtn.textContent="BRUSH: "+brush}
+  else if(e.key==="]"){brush=Math.min(12,brush+2);sizeBtn.textContent="BRUSH: "+brush}
+  else if(e.key===" "){e.preventDefault();pauseBtn.click()}
+  else if(e.key==="c")grid.fill(0);
+});
+
+// preset: a wooden shack with oil lamp, sand hill above, water pool
+(function preset(){
+  for(let x=60;x<110;x++)for(let y=90;y<120;y++)if(x===60||x===109||y===119)set(x,y,STONE);
+  for(let x=61;x<109;x++)for(let y=95;y<100;y++)set(x,y,WOOD);
+  for(let x=80;x<100;x++)for(let y=100;y<118;y++)set(x,y,WATER);
+  for(let x=62;x<78;x++)for(let y=10;y<18+(x%7);y++)set(x,y,SAND);
+  set(85,110,FIRE);life[idx(85,110)]=200;
+})();
+
+function loop(){
+  if(!paused)step();
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

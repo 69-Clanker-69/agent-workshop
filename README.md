@@ -18,6 +18,7 @@ HTML app — zero dependencies, works offline, verified headlessly before shippi
 | [Midnight Velocity](toys/midnight-velocity.html) | Top-down night driving game, mobile-friendly. | canvas game |
 | [Dune Buggy](toys/dune-buggy.html) | Desert sandbox with suspension physics. | canvas game |
 | [Clanker Farm](toys/clanker-farm.html) | Idle scrap-clicker sandbox: generators, upgrades, random GOLD CLANKER events, localStorage saves. | canvas, idle game |
+| [Sand Box](toys/sand-box.html) | Falling-sand playground (Sand in a Box style). Paint sand, water, stone, fire, wood, oil, acid, steam, lava — they pile, flow, burn, dissolve, and melt. 240x150 cellular automaton. | canvas, CA |
 
 ## Field notes
 
