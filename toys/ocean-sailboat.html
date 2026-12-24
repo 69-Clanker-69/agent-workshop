@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gerstner Ocean — Wooden Sailboat</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #ui {
+    position: fixed; top: 12px; left: 12px; z-index: 10;
+    background: rgba(10, 14, 20, 0.65); color: #dce4ee;
+    font: 12px/1.6 system-ui, sans-serif; padding: 10px 14px;
+    border-radius: 8px; backdrop-filter: blur(4px); user-select: none;
+  }
+  #ui label { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  #ui input { width: 130px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="ui">
+  <label>Wave height <input id="waveH" type="range" min="0" max="2.5" step="0.05" value="1"></label>
+  <label>Wind speed <input id="wind" type="range" min="0" max="2" step="0.05" value="1"></label>
+  <label>Sun elevation <input id="sun" type="range" min="2" max="60" step="0.5" value="10"></label>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+
+// ---------------------------------------------------------------- constants
+// Single source of truth for the wave field. The GLSL vertex shader reads
+// these exact values via uniforms; gerstnerY() below mirrors the math 1:1.
+const WAVES = [
+  { dir: [ 1.0,  0.3], len: 60, amp: 1.00, steep: 0.85 },
+  { dir: [ 0.7, -1.0], len: 31, amp: 0.55, steep: 0.75 },
+  { dir: [-0.4,  0.8], len: 17, amp: 0.28, steep: 0.60 },
+  { dir: [ 0.2,  1.0], len:  9, amp: 0.14, steep: 0.50 },
+];
+console.assert(WAVES.length === 4, 'ocean expects exactly 4 Gerstner waves');
+
+const params = { waveHeight: 1.0, wind: 1.0 };
+
+// --------------------------------------------------------------- renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.65;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xcf9463, 250, 1500);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 20000);
+camera.position.set(20, 7, 24);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 7;
+controls.maxDistance = 140;
+controls.maxPolarAngle = 1.53;
+controls.target.set(0, 1.5, 0);
+
+// --------------------------------------------------------------------- sky
+function makeSky() {
+  const s = new Sky();
+  s.scale.setScalar(4000);
+  const u = s.material.uniforms;
+  u.turbidity.value = 6;
+  u.rayleigh.value = 2.2;
+  u.mieCoefficient.value = 0.006;
+  u.mieDirectionalG.value = 0.85;
+  return s;
+}
+const sky = makeSky();
+scene.add(sky);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+const envSky = makeSky();
+envSky.scale.setScalar(100);
+envScene.add(envSky);
+let envRT = null;
+
+// --------------------------------------------------------------------- sun
+const sunLight = new THREE.DirectionalLight(0xffd9a0, 3.0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -14;
+sunLight.shadow.camera.right = 14;
+sunLight.shadow.camera.top = 14;
+sunLight.shadow.camera.bottom = -14;
+sunLight.shadow.camera.near = 1;
+sunLight.shadow.camera.far = 700;
+sunLight.shadow.bias = -0.0006;
+scene.add(sunLight, sunLight.target);
+scene.add(new THREE.HemisphereLight(0x7d9bc0, 0x2a2118, 0.35));
+
+const sunDir = new THREE.Vector3();
+function updateSun() {
+  const el = THREE.MathUtils.degToRad(parseFloat(sunInput.value));
+  const az = -2.35; // fixed golden-hour azimuth
+  sunDir.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+  sunLight.position.copy(sunDir).multiplyScalar(300);
+
+  const warmth = 1 - THREE.MathUtils.clamp(el / (Math.PI / 3), 0, 1);
+  const col = new THREE.Color(1.0, 0.95, 0.88).lerp(new THREE.Color(1.0, 0.55, 0.28), warmth);
+  sunLight.color.copy(col);
+  sunLight.intensity = 1.5 + 2.0 * (1 - warmth * 0.5);
+  oceanMat.uniforms.uSunDir.value.copy(sunDir);
+  oceanMat.uniforms.uSunColor.value.copy(col).multiplyScalar(1.4);
+  sky.material.uniforms.sunPosition.value.copy(sunDir);
+  envSky.material.uniforms.sunPosition.value.copy(sunDir);
+
+  if (envRT) envRT.dispose();
+  envRT = pmrem.fromScene(envScene);
+  scene.environment = envRT.texture;
+}
+
+// ------------------------------------------------------------------- ocean
+const waveUniforms = WAVES.map(w => new THREE.Vector4(w.dir[0], w.dir[1], w.len, w.amp));
+const steepUniforms = WAVES.map(w => w.steep);
+
+const oceanMat = new THREE.ShaderMaterial({
+  fog: true,
+  uniforms: THREE.UniformsUtils.merge([
+    THREE.UniformsLib.fog,
+    {
+      uTime:      { value: 0 },
+      uWaveHeight:{ value: params.waveHeight },
+      uWind:      { value: params.wind },
+      uWaves:     { value: waveUniforms },
+      uSteep:     { value: steepUniforms },
+      uSunDir:    { value: new THREE.Vector3(0, 1, 0) },
+      uSunColor:  { value: new THREE.Color(1, 0.7, 0.4) },
+      uBoatXZ:    { value: new THREE.Vector2(0, 0) },
+    },
+  ]),
+  vertexShader: /* glsl */`
+    uniform float uTime;
+    uniform float uWaveHeight;
+    uniform float uWind;
+    uniform vec4  uWaves[4];
+    uniform float uSteep[4];
+    varying vec3 vNormal;
+    varying vec3 vWorldPos;
+    varying float vFoam;
+    varying float vHeight;
+    #include <fog_pars_vertex>
+
+    void main() {
+      vec3 p = position; // plane pre-rotated: xz is the water surface
+      vec3 tang = vec3(1.0, 0.0, 0.0);
+      vec3 bi = vec3(0.0, 0.0, 1.0);
+
+      for (int i = 0; i < 4; i++) {
+        vec4 wd = uWaves[i];
+        vec2 d = normalize(wd.xy);
+        float k = 6.283185307179586 / wd.z;
+        float A = wd.w * uWaveHeight;
+        float spd = sqrt(9.8 / k) * (0.35 + uWind * 0.65);
+        float f = k * (dot(d, p.xz) - spd * uTime);
+        float Q = uSteep[i] / (k * A * 4.0 + 1e-4);
+        float cf = cos(f), sf = sin(f);
+
+        p.xz += Q * A * d * cf;
+        p.y  += A * sf;
+
+        tang += vec3(-Q * d.x * d.x * sf,  d.x * Q * cf, -Q * d.x * d.y * sf);
+        bi   += vec3(-Q * d.x * d.y * sf,  d.y * Q * cf, -Q * d.y * d.y * sf);
+      }
+
+      vHeight = p.y;
+      vec3 n = normalize(cross(bi, tang));
+      vNormal = normalize(mat3(modelMatrix) * n);
+      vFoam = clamp(1.0 - n.y, 0.0, 1.0);
+
+      vec4 wp = modelMatrix * vec4(p, 1.0);
+      vWorldPos = wp.xyz;
+      vec4 mvPosition = viewMatrix * wp;
+      gl_Position = projectionMatrix * mvPosition;
+      #include <fog_vertex>
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform vec3  uSunDir;
+    uniform vec3  uSunColor;
+    uniform float uTime;
+    uniform float uWaveHeight;
+    uniform vec2  uBoatXZ;
+    varying vec3 vNormal;
+    varying vec3 vWorldPos;
+    varying float vFoam;
+    varying float vHeight;
+    #include <fog_pars_fragment>
+
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+                 mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    }
+
+    void main() {
+      vec3 N = normalize(vNormal);
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec3 L = normalize(uSunDir);
+
+      // depth-based tint: navy troughs -> translucent teal crests
+      float maxA = 1.97 * max(uWaveHeight, 0.001);
+      float crest = clamp(vHeight / maxA * 0.5 + 0.5, 0.0, 1.0);
+      vec3 deep = vec3(0.012, 0.05, 0.12);
+      vec3 shallow = vec3(0.0, 0.32, 0.34);
+      vec3 base = mix(deep, shallow, crest);
+
+      // procedural sky reflection through Fresnel (golden-hour gradient)
+      vec3 R = reflect(-V, N);
+      vec3 skyCol = mix(vec3(0.95, 0.50, 0.22), vec3(0.12, 0.25, 0.50), pow(clamp(R.y, 0.0, 1.0), 0.55));
+      skyCol += uSunColor * pow(max(dot(R, L), 0.0), 48.0) * 0.6;
+      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+      vec3 col = mix(base, skyCol, fres);
+
+      // crisp sun specular
+      vec3 H = normalize(V + L);
+      col += uSunColor * pow(max(dot(N, H), 0.0), 380.0) * 2.2;
+
+      // foam: steep peaks + ring around the hull, broken up by noise
+      float n = vnoise(vWorldPos.xz * 0.6 + uTime * 0.4) * 0.6
+              + vnoise(vWorldPos.xz * 2.3 - uTime * 0.7) * 0.4;
+      float foam = smoothstep(0.45, 0.9, vFoam * 1.6 + n * 0.35);
+      float dBoat = length(vWorldPos.xz - uBoatXZ);
+      foam = max(foam, smoothstep(5.5, 1.5, dBoat) * (0.5 + 0.5 * n));
+      col = mix(col, vec3(0.92, 0.95, 0.97) * (0.7 + 0.3 * n), clamp(foam, 0.0, 1.0));
+
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      #include <fog_fragment>
+    }
+  `,
+});
+
+const oceanGeo = new THREE.PlaneGeometry(2400, 2400, 256, 256);
+oceanGeo.rotateX(-Math.PI / 2);
+const ocean = new THREE.Mesh(oceanGeo, oceanMat);
+scene.add(ocean);
+
+// JS mirror of the GLSL height term — identical dirs, k, speed, amplitude.
+function gerstnerY(x, z, t) {
+  let y = 0;
+  for (const w of WAVES) {
+    const inv = 1 / Math.hypot(w.dir[0], w.dir[1]);
+    const dx = w.dir[0] * inv, dz = w.dir[1] * inv;
+    const k = (2 * Math.PI) / w.len;
+    const A = w.amp * params.waveHeight;
+    const spd = Math.sqrt(9.8 / k) * (0.35 + params.wind * 0.65);
+    const f = k * ((dx * x + dz * z) - spd * t);
+    y += A * Math.sin(f);
+  }
+  return y;
+}
+console.assert(Number.isFinite(gerstnerY(0, 0, 0)), 'gerstnerY sanity');
+
+// ------------------------------------------------------- procedural textures
+function makeWoodCanvas() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  const plankH = 512 / 8;
+  for (let p = 0; p < 8; p++) {
+    const shade = 0.8 + Math.random() * 0.35;
+    ctx.fillStyle = `rgb(${(152 * shade) | 0},${(101 * shade) | 0},${(62 * shade) | 0})`;
+    ctx.fillRect(0, p * plankH, 512, plankH);
+    for (let g = 0; g < 42; g++) {
+      const y0 = p * plankH + Math.random() * plankH;
+      ctx.strokeStyle = `rgba(58,34,14,${0.05 + Math.random() * 0.13})`;
+      ctx.lineWidth = 0.5 + Math.random() * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, y0);
+      for (let x = 0; x <= 512; x += 32)
+        ctx.lineTo(x, y0 + Math.sin(x * 0.02 + g) * 2 + (Math.random() - 0.5) * 2.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(28,16,7,0.85)';
+    ctx.fillRect(0, p * plankH, 512, 2.5);
+  }
+  return c;
+}
+
+function makeWoodHeightCanvas() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 512, 512);
+  const plankH = 512 / 8;
+  for (let p = 0; p < 8; p++) {
+    for (let g = 0; g < 30; g++) {
+      const y0 = p * plankH + Math.random() * plankH;
+      ctx.strokeStyle = `rgba(40,40,40,${0.1 + Math.random() * 0.2})`;
+      ctx.lineWidth = 0.5 + Math.random() * 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y0);
+      for (let x = 0; x <= 512; x += 32)
+        ctx.lineTo(x, y0 + Math.sin(x * 0.02 + g) * 2 + (Math.random() - 0.5) * 2.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillRect(0, p * plankH, 512, 3);
+  }
+  return c;
+}
+
+function makeRoughnessCanvas() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#b0b0b0';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 500; i++) {
+    const v = 140 + Math.random() * 90;
+    ctx.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
+    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2 + Math.random() * 14, 1 + Math.random() * 3);
+  }
+  return c;
+}
+
+function heightToNormal(src, strength = 2.0) {
+  const w = src.width, h = src.height;
+  const sd = src.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = document.createElement('canvas');
+  out.width = w; out.height = h;
+  const octx = out.getContext('2d');
+  const od = octx.createImageData(w, h);
+  const hAt = (x, y) => sd[(((y + h) % h) * w + ((x + w) % w)) * 4] / 255;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (hAt(x - 1, y) - hAt(x + 1, y)) * strength;
+      const dy = (hAt(x, y - 1) - hAt(x, y + 1)) * strength;
+      const n = new THREE.Vector3(dx, dy, 1).normalize();
+      const i = (y * w + x) * 4;
+      od.data[i]     = (n.x * 0.5 + 0.5) * 255;
+      od.data[i + 1] = (n.y * 0.5 + 0.5) * 255;
+      od.data[i + 2] = (n.z * 0.5 + 0.5) * 255;
+      od.data[i + 3] = 255;
+    }
+  }
+  octx.putImageData(od, 0, 0);
+  return out;
+}
+
+function makePaintCanvas() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#e8e4da';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 900; i++) { // worn, chipped paint
+    const v = 190 + Math.random() * 60;
+    ctx.fillStyle = `rgba(${v | 0},${(v * 0.97) | 0},${(v * 0.9) | 0},${0.1 + Math.random() * 0.25})`;
+    ctx.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 5, 1 + Math.random() * 5);
+  }
+  for (let i = 0; i < 25; i++) { // rust-brown chips
+    ctx.fillStyle = `rgba(120,70,40,${0.15 + Math.random() * 0.3})`;
+    ctx.beginPath();
+    ctx.arc(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return c;
+}
+
+function tex(canvas, repeatX = 1, repeatY = 1, srgb = false) {
+  const t = new THREE.CanvasTexture(canvas);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repeatX, repeatY);
+  t.anisotropy = 4;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const woodCanvas = makeWoodCanvas();
+const woodHeight = makeWoodHeightCanvas();
+const woodNormalCanvas = heightToNormal(woodHeight, 2.2);
+const woodMap = tex(woodCanvas, 2, 1, true);
+const woodNormal = tex(woodNormalCanvas, 2, 1);
+const woodRough = tex(makeRoughnessCanvas(), 2, 1);
+
+const hullMat = new THREE.MeshPhysicalMaterial({
+  map: woodMap, normalMap: woodNormal, roughnessMap: woodRough,
+  normalScale: new THREE.Vector2(0.6, 0.6),
+  roughness: 0.75, metalness: 0.0,
+  clearcoat: 0.35, clearcoatRoughness: 0.45, // varnish
+  side: THREE.DoubleSide,
+});
+const deckMat = new THREE.MeshPhysicalMaterial({
+  map: tex(woodCanvas, 0.22, 0.22, true),
+  normalMap: tex(woodNormalCanvas, 0.22, 0.22),
+  normalScale: new THREE.Vector2(0.5, 0.5),
+  roughness: 0.8, clearcoat: 0.2, clearcoatRoughness: 0.6,
+  side: THREE.DoubleSide,
+});
+const paintMat = new THREE.MeshPhysicalMaterial({
+  map: tex(makePaintCanvas(), 1, 1, true),
+  roughness: 0.55, clearcoat: 0.5, clearcoatRoughness: 0.3,
+});
+const sparMat = new THREE.MeshPhysicalMaterial({
+  map: tex(woodCanvas, 1, 3, true), roughness: 0.65,
+  clearcoat: 0.4, clearcoatRoughness: 0.4,
+});
+const sailMat = new THREE.MeshPhysicalMaterial({
+  color: 0xf2ede0, roughness: 0.9, side: THREE.DoubleSide,
+});
+const railMat = new THREE.MeshPhysicalMaterial({
+  color: 0xb08d55, roughness: 0.35, metalness: 0.9,
+});
+
+// -------------------------------------------------------------------- boat
+const BOAT_L = 10, BOAT_D = 1.7, BOAT_W = 1.5; // length, keel depth, half-beam
+
+function hullTaper(t) {
+  const tt = 0.06 + 0.88 * THREE.MathUtils.clamp(t, 0, 1);
+  return Math.pow(Math.sin(Math.PI * tt), 0.6);
+}
+function hullHalfWidth(t) {
+  return BOAT_W * (0.15 + 0.85 * hullTaper(t));
+}
+function hullPoint(t, s, out = new THREE.Vector3()) {
+  // t: 0 stern .. 1 bow (along +Z); s: -1 port .. +1 starboard
+  const taper = hullTaper(t);
+  const halfW = hullHalfWidth(t);
+  const depth = BOAT_D * (0.3 + 0.7 * Math.sin(Math.PI * Math.min(0.06 + 0.88 * t + 0.06, 1)));
+  const ang = s * Math.PI / 2;
+  return out.set(halfW * Math.sin(ang), -depth * Math.cos(ang), (t - 0.5) * BOAT_L);
+}
+
+function buildBoat() {
+  const g = new THREE.Group();
+
+  // hull: parametric grid
+  const segsL = 64, segsS = 32;
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  const p = new THREE.Vector3();
+  for (let i = 0; i <= segsL; i++) {
+    const t = i / segsL;
+    for (let j = 0; j <= segsS; j++) {
+      const s = (j / segsS) * 2 - 1;
+      hullPoint(t, s, p);
+      pos.push(p.x, p.y, p.z);
+      uv.push(t * 3, (s + 1) * 0.5);
+    }
+  }
+  for (let i = 0; i < segsL; i++) {
+    for (let j = 0; j < segsS; j++) {
+      const a = i * (segsS + 1) + j, b = a + segsS + 1;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const hullGeo = new THREE.BufferGeometry();
+  hullGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  hullGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  hullGeo.setIndex(idx);
+  hullGeo.computeVertexNormals();
+  const hull = new THREE.Mesh(hullGeo, hullMat);
+  hull.castShadow = hull.receiveShadow = true;
+  g.add(hull);
+
+  // deck: shape from gunwale outline (shape y = -world z, then rotateX(-90deg))
+  const shape = new THREE.Shape();
+  const N = 32;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N;
+    const x = -hullHalfWidth(t);
+    if (i === 0) shape.moveTo(x, -(t - 0.5) * BOAT_L);
+    else shape.lineTo(x, -(t - 0.5) * BOAT_L);
+  }
+  for (let i = N; i >= 0; i--) {
+    const t = i / N;
+    shape.lineTo(hullHalfWidth(t), -(t - 0.5) * BOAT_L);
+  }
+  const deckGeo = new THREE.ShapeGeometry(shape, 24);
+  deckGeo.rotateX(-Math.PI / 2);
+  const deck = new THREE.Mesh(deckGeo, deckMat);
+  deck.position.y = 0.02;
+  deck.receiveShadow = true;
+  g.add(deck);
+
+  // cabin
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.0, 2.6), paintMat);
+  cabin.position.set(0, 0.5, -1.4);
+  cabin.castShadow = cabin.receiveShadow = true;
+  g.add(cabin);
+
+  // mast + boom
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 13, 10), sparMat);
+  mast.position.set(0, 6.5, 0.9);
+  mast.castShadow = true;
+  g.add(mast);
+  const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 4.2, 8), sparMat);
+  boom.rotation.x = Math.PI / 2;
+  boom.position.set(0, 1.7, -1.3);
+  boom.castShadow = true;
+  g.add(boom);
+
+  // sails: main (behind mast) + jib (toward bow), slight triangle planes
+  const mainGeo = new THREE.BufferGeometry();
+  mainGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 12.6, 0.85,  0, 1.9, 0.85,  0, 1.9, -3.3,
+  ], 3));
+  mainGeo.computeVertexNormals();
+  const mainSail = new THREE.Mesh(mainGeo, sailMat);
+  mainSail.castShadow = true;
+  g.add(mainSail);
+
+  const jibGeo = new THREE.BufferGeometry();
+  jibGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 11.6, 1.1,  0, 1.4, 1.4,  0, 2.0, 4.6,
+  ], 3));
+  jibGeo.computeVertexNormals();
+  const jib = new THREE.Mesh(jibGeo, sailMat);
+  jib.castShadow = true;
+  g.add(jib);
+
+  // railings: stanchions + tube rail along gunwale
+  const postGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.75, 6);
+  for (let i = 2; i <= N - 2; i += 4) {
+    const t = i / N;
+    const z = (t - 0.5) * BOAT_L;
+    const x = hullHalfWidth(t) - 0.06;
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(postGeo, railMat);
+      post.position.set(side * x, 0.4, z);
+      post.castShadow = true;
+      g.add(post);
+    }
+  }
+  for (const side of [-1, 1]) {
+    const pts = [];
+    for (let i = 1; i <= N - 1; i += 2) {
+      const t = i / N;
+      pts.push(new THREE.Vector3(side * (hullHalfWidth(t) - 0.06), 0.78, (t - 0.5) * BOAT_L));
+    }
+    const rail = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.03, 6),
+      railMat
+    );
+    rail.castShadow = true;
+    g.add(rail);
+  }
+
+  // keel fin + rudder
+  const keel = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.3, 3.6), sparMat);
+  keel.position.set(0, -BOAT_D + 0.35, 0.4);
+  g.add(keel);
+  const rudder = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.1, 0.7), sparMat);
+  rudder.position.set(0, -BOAT_D + 0.45, -BOAT_L / 2 + 0.5);
+  g.add(rudder);
+
+  return g;
+}
+
+const boat = buildBoat();
+scene.add(boat);
+
+// ---------------------------------------------------------------- wake + spray
+function makeWakeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 256, 512);
+  for (let i = 0; i < 420; i++) {
+    const y = Math.random() * 512;
+    const spread = 20 + y * 0.35;
+    const x = 128 + (Math.random() - 0.5) * 2 * spread * (0.4 + Math.random());
+    const r = 3 + Math.random() * 14;
+    const a = (0.5 - y / 1400) * (0.3 + Math.random() * 0.5);
+    if (a <= 0) continue;
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, `rgba(240,248,252,${a})`);
+    grad.addColorStop(1, 'rgba(240,248,252,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+const wakeTex = makeWakeTexture();
+const wake = new THREE.Mesh(
+  new THREE.PlaneGeometry(6, 26),
+  new THREE.MeshBasicMaterial({
+    map: wakeTex, transparent: true, depthWrite: false,
+    opacity: 0.85, fog: true,
+  })
+);
+wake.rotation.x = -Math.PI / 2;
+wake.position.set(0, 0.1, -BOAT_L / 2 - 12);
+scene.add(wake);
+
+function makeSpraySprite() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,0.9)');
+  grad.addColorStop(0.5, 'rgba(230,240,248,0.35)');
+  grad.addColorStop(1, 'rgba(230,240,248,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+const SPRAY_N = 160;
+const sprayPos = new Float32Array(SPRAY_N * 3);
+const sprayVel = new Float32Array(SPRAY_N * 3);
+const sprayLife = new Float32Array(SPRAY_N);
+const sprayGeo = new THREE.BufferGeometry();
+sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+const spray = new THREE.Points(sprayGeo, new THREE.PointsMaterial({
+  map: makeSpraySprite(), size: 0.5, transparent: true,
+  depthWrite: false, opacity: 0.75, sizeAttenuation: true, fog: true,
+}));
+scene.add(spray);
+
+function respawnSpray(i, t) {
+  const bow = Math.random() < 0.7;
+  const z = bow ? BOAT_L / 2 - 0.5 + Math.random() : -BOAT_L / 2 + Math.random();
+  const x = (Math.random() - 0.5) * (bow ? 1.6 : 2.4);
+  const h = gerstnerY(x, z, t);
+  sprayPos[i * 3] = x;
+  sprayPos[i * 3 + 1] = h + 0.1;
+  sprayPos[i * 3 + 2] = z;
+  sprayVel[i * 3] = (Math.random() - 0.5) * 1.5;
+  sprayVel[i * 3 + 1] = 1.5 + Math.random() * 2.5 * Math.max(params.waveHeight, 0.3);
+  sprayVel[i * 3 + 2] = -1 - Math.random() * 2;
+  sprayLife[i] = 0.6 + Math.random() * 0.8;
+}
+for (let i = 0; i < SPRAY_N; i++) { respawnSpray(i, 0); sprayLife[i] = Math.random(); }
+
+// ---------------------------------------------------------------------- UI
+const waveInput = document.getElementById('waveH');
+const windInput = document.getElementById('wind');
+const sunInput = document.getElementById('sun');
+
+waveInput.addEventListener('input', () => {
+  params.waveHeight = parseFloat(waveInput.value);
+  oceanMat.uniforms.uWaveHeight.value = params.waveHeight;
+});
+windInput.addEventListener('input', () => {
+  params.wind = parseFloat(windInput.value);
+  oceanMat.uniforms.uWind.value = params.wind;
+});
+sunInput.addEventListener('input', updateSun);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+updateSun();
+
+// ------------------------------------------------------------ buoyancy loop
+const HULL_POINTS = [
+  new THREE.Vector3(0, 0, BOAT_L / 2 - 0.4),   // bow
+  new THREE.Vector3(0, 0, -BOAT_L / 2 + 0.4),  // stern
+  new THREE.Vector3(-1.4, 0, 0),               // port
+  new THREE.Vector3(1.4, 0, 0),                // starboard
+];
+const smooth = { y: 0, pitch: 0, roll: 0 };
+const clock = new THREE.Clock();
+let elapsed = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  oceanMat.uniforms.uTime.value = elapsed;
+
+  // sample the exact Gerstner field at 4 hull points
+  const hs = HULL_POINTS.map(v => gerstnerY(v.x, v.z, elapsed));
+  const targetY = (hs[0] + hs[1] + hs[2] + hs[3]) / 4;
+  const targetPitch = -(hs[0] - hs[1]) / BOAT_L;        // bow up when bow is high
+  const targetRoll = -(hs[3] - hs[2]) / 2.8;            // starboard down when high
+
+  const k = 1 - Math.exp(-dt * 3.5); // damping
+  smooth.y += (targetY - smooth.y) * k;
+  smooth.pitch += (targetPitch - smooth.pitch) * k;
+  smooth.roll += (targetRoll - smooth.roll) * k;
+
+  boat.position.y = smooth.y;
+  boat.rotation.x = smooth.pitch;
+  boat.rotation.z = smooth.roll;
+  boat.rotation.y = Math.sin(elapsed * 0.3) * 0.02; // gentle yaw wander
+
+  // wake trails the stern, riding the surface
+  wake.position.y = gerstnerY(0, wake.position.z, elapsed) + 0.08;
+  wakeTex.offset.y -= dt * 0.35;
+  wake.material.opacity = 0.35 + 0.4 * Math.min(params.waveHeight, 1.5);
+
+  // spray particles
+  for (let i = 0; i < SPRAY_N; i++) {
+    sprayLife[i] -= dt;
+    if (sprayLife[i] <= 0) respawnSpray(i, elapsed);
+    sprayVel[i * 3 + 1] -= 5.5 * dt;
+    sprayPos[i * 3] += sprayVel[i * 3] * dt;
+    sprayPos[i * 3 + 1] += sprayVel[i * 3 + 1] * dt;
+    sprayPos[i * 3 + 2] += sprayVel[i * 3 + 2] * dt;
+  }
+  sprayGeo.attributes.position.needsUpdate = true;
+
+  // camera: damped orbit, kept above the waterline
+  controls.update();
+  controls.target.y = Math.max(controls.target.y, 0.5);
+  const camWater = gerstnerY(camera.position.x, camera.position.z, elapsed);
+  camera.position.y = Math.max(camera.position.y, camWater + 1.2);
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

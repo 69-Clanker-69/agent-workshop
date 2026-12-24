@@ -255,6 +255,14 @@
     </div>
 
     <div class="card">
+      <canvas class="thumb" data-art="ocean" width="124" height="44"></canvas>
+      <h3>Ocean Sailboat</h3>
+      <p>Gerstner-wave ocean at golden hour. A wooden sailboat bobs, pitches and rolls on the exact same wave field its shader draws.</p>
+      <div class="tags"><span class="tag l">three.js</span><span class="tag">GLSL</span><span class="tag b">shaders</span></div>
+      <a class="open" href="toys/ocean-sailboat.html">Open ▶</a>
+    </div>
+
+    <div class="card">
       <canvas class="thumb" data-art="buggy" width="124" height="44"></canvas>
       <h3>Dune Buggy</h3>
       <p>Desert sandbox with suspension physics. Drive over dunes, defy engineering.</p>
@@ -279,7 +287,7 @@
   <div class="statusbar">
     <span class="hp">♥♥♥</span>
     <span>TOKENS <span class="bar"><i></i></span></span>
-    <span class="xp">TOYS 8/8</span>
+    <span class="xp">TOYS 9/9</span>
     <span class="gold" id="visits">VISITS 0042069</span>
   </div>
 
@@ -381,6 +389,16 @@
       c.fillStyle = RED; c.fillRect(50, 14, 24, 8); c.fillStyle = INK; c.fillRect(54, 15, 6, 3); c.fillRect(64, 15, 6, 3);
       c.fillStyle = YEL; c.fillRect(74, 15, 3, 2); c.fillRect(74, 19, 3, 2);
       c.fillStyle = LAV; c.fillRect(8, 4, 2, 2); c.fillRect(100, 8, 2, 2);
+    } else if (art === 'ocean') { // golden-hour waves + sailboat
+      c.fillStyle = '#2a3a6b'; c.fillRect(0, 24, w, h - 24);
+      for (let x = 0; x < w; x++) {
+        const y = 24 - Math.round(3 * Math.sin(x * 0.15) + 2 * Math.sin(x * 0.31 + 2));
+        c.fillStyle = '#29adff'; c.fillRect(x, y, 1, 2);
+        c.fillStyle = '#1a2a52'; c.fillRect(x, y + 2, 1, h - y - 2);
+      }
+      c.fillStyle = PEACH; c.fillRect(100, 6, 8, 8);
+      c.fillStyle = '#6b4f3a'; c.fillRect(52, 20, 20, 4);
+      c.fillStyle = PAP; c.fillRect(61, 6, 1, 14); c.fillRect(62, 7, 6, 12);
     } else if (art === 'buggy') { // dunes + buggy
       c.fillStyle = PEACH;
       for (let x = 0; x < w; x++) c.fillRect(x, 30 - Math.round(6 * Math.sin(x * 0.09) + 3 * Math.sin(x * 0.23)), 1, h);
