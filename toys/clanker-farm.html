@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLANKER FARM — idle sandbox</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink:#1a1c2c; --page:#14162b; --card:#f4f4f4;
+    --red:#ff004d; --green:#00e436; --blue:#29adff;
+    --yellow:#ffec27; --peach:#ffcd75; --lav:#83769c; --dim:#565c78;
+    --px:'Press Start 2P',monospace; --mono:'IBM Plex Mono',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;border-radius:0}
+  body{margin:0;background:var(--page);color:var(--ink);font-family:var(--mono);font-size:14px;line-height:1.6;image-rendering:pixelated}
+  .wrap{max-width:1000px;margin:0 auto;padding:24px 16px 64px}
+  nav{background:var(--ink);border:4px solid var(--ink);box-shadow:4px 4px 0 var(--lav);
+      display:flex;align-items:center;gap:16px;padding:0 16px;height:52px;
+      font-family:var(--px);font-size:10px;letter-spacing:.05em;margin-bottom:20px}
+  nav .logo{color:var(--yellow)} nav a{color:#f4f4f4;text-decoration:none} nav a:hover{color:var(--blue)}
+  nav .spacer{flex:1} nav .coin{color:var(--green)}
+  h1{font-family:var(--px);color:var(--card);font-size:18px;margin:0 0 4px}
+  .sub{color:var(--lav);margin:0 0 20px}
+  .cols{display:grid;grid-template-columns:1fr 300px;gap:16px}
+  @media(max-width:800px){.cols{grid-template-columns:1fr}}
+  .panel{background:var(--card);border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);padding:14px}
+  #scrapCanvas{width:100%;height:280px;display:block;background:var(--ink);cursor:pointer;border:4px solid var(--ink)}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 0;font-family:var(--px);font-size:9px}
+  .stats div{background:var(--ink);color:var(--card);padding:8px 10px}
+  .stats b{color:var(--yellow)}
+  h2{font-family:var(--px);font-size:11px;margin:0 0 10px;color:var(--ink)}
+  .shop{max-height:520px;overflow-y:auto}
+  button.item{display:block;width:100%;text-align:left;background:var(--card);border:3px solid var(--ink);
+    font-family:var(--mono);font-size:12px;padding:8px 10px;margin-bottom:8px;cursor:pointer}
+  button.item:hover:not(:disabled){background:var(--yellow)}
+  button.item:disabled{opacity:.45;cursor:default}
+  button.item .nm{font-weight:500} button.item .cost{color:var(--dim);float:right}
+  button.item.owned{background:var(--green)}
+  #log{background:var(--ink);color:var(--card);font-size:12px;padding:10px;height:140px;overflow-y:auto;margin-top:12px}
+  #log .g{color:var(--green)} #log .y{color:var(--yellow)} #log .b{color:var(--blue)} #log .r{color:var(--red)}
+  .foot{color:var(--lav);font-size:12px;margin-top:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <span class="logo">CLANKER FARM</span><span class="spacer"></span>
+    <a href="../index.html">&lt; WORKSHOP</a>
+    <span class="coin" id="navScrap">0 SCRAP</span>
+  </nav>
+  <h1>CLANKER FARM</h1>
+  <p class="sub">idle sandbox v1.0 — click the scrap, hire clankers, summon the GOLD CLANKER.</p>
+  <div class="cols">
+    <div>
+      <div class="panel">
+        <canvas id="scrapCanvas"></canvas>
+        <div class="stats">
+          <div>SCRAP <b id="scrapTxt">0</b></div>
+          <div>/SEC <b id="spsTxt">0</b></div>
+          <div>CLICKS <b id="clickTxt">0</b></div>
+          <div>GOLD <b id="goldTxt">0</b></div>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:16px">
+        <h2>EVENT LOG</h2>
+        <div id="log"></div>
+      </div>
+    </div>
+    <div>
+      <div class="panel shop">
+        <h2>SCRAP SHOP</h2>
+        <div id="shopGenerators"></div>
+        <h2 style="margin-top:14px">UPGRADES</h2>
+        <div id="shopUpgrades"></div>
+      </div>
+      <p class="foot">progress autosaves locally every 5s.<br>random events: GOLD CLANKER spawns every 30–90s. click him fast.</p>
+    </div>
+  </div>
+</div><script>
+"use strict";
+// ---------- state ----------
+const S = {
+  scrap: 0, totalClicks: 0, goldCaught: 0,
+  clickPower: 1, clickMult: 1, globalMult: 1,
+  gens: [0,0,0,0,0,0], ups: {},
+};
+const GENS = [
+  {name:"Rust Rat",        base:15,     sps:0.1,  desc:"chews scrap into more scrap"},
+  {name:"Scrapbot",        base:100,    sps:1,    desc:"basic loyal tin can" },
+  {name:"Magnet Crane",    base:1100,   sps:8,    desc:"pulls scrap from orbit"},
+  {name:"Clanker Forge",   base:12000,  sps:47,   desc:"melts junk into fortune"},
+  {name:"Orbital Harvester",base:130000,sps:260,  desc:"strips dead satellites"},
+  {name:"Scrap Singularity",base:1.4e6, sps:1400, desc:"eats causality for lunch"},
+];
+const UPS = [
+  {id:"mag1", name:"Magnet Gloves",   cost:500,   desc:"click power x2",        fn:()=>S.clickMult*=2},
+  {id:"mag2", name:" servo Arms",     cost:5000,  desc:"click power x3",        fn:()=>S.clickMult*=3},
+  {id:"oil1", name:"Premium Oil",     cost:2500,  desc:"all production x1.5",   fn:()=>S.globalMult*=1.5},
+  {id:"oil2", name:"Refined Plasma Oil",cost:50000,desc:"all production x2",    fn:()=>S.globalMult*=2},
+  {id:"god",  name:"Clanker Godhood", cost:1e6,   desc:"everything x5, ascend", fn:()=>{S.globalMult*=5;}},
+];
+function genCost(i){ return Math.ceil(GENS[i].base * Math.pow(1.15, S.gens[i])); }
+function sps(){ return S.gens.reduce((a,g,i)=>a+g*GENS[i].sps,0) * S.globalMult; }
+function fmt(n){
+  if(n<1000) return Math.floor(n*10)/10;
+  const u=["k","M","B","T","Qa"];let i=-1;
+  while(n>=1000&&i<u.length-1){n/=1000;i++}
+  return n.toFixed(n<10?2:1)+u[i];
+}
+function log(msg,cls){
+  const el=document.getElementById("log"),d=document.createElement("div");
+  d.className=cls||"";d.textContent="> "+msg;el.prepend(d);
+  while(el.children.length>40)el.lastChild.remove();
+}
+// ---------- shop ----------
+function renderShop(){
+  const g=document.getElementById("shopGenerators");g.innerHTML="";
+  GENS.forEach((G,i)=>{
+    const c=genCost(i),b=document.createElement("button");
+    b.className="item";b.disabled=S.scrap<c;
+    b.innerHTML='<span class="nm">'+G.name+' ['+S.gens[i]+']</span><span class="cost">'+fmt(c)+' scrap</span><br><small>'+G.desc+' · +'+fmt(G.sps*S.globalMult)+'/s</small>';
+    b.onclick=()=>{ if(S.scrap>=genCost(i)){S.scrap-=genCost(i);S.gens[i]++;log("bought "+G.name,"b");renderShop();save();} };
+    g.appendChild(b);
+  });
+  const u=document.getElementById("shopUpgrades");u.innerHTML="";
+  UPS.forEach(U=>{
+    const b=document.createElement("button");
+    if(S.ups[U.id]){b.className="item owned";b.innerHTML='<span class="nm">'+U.name+' ✓</span>';}
+    else{b.className="item";b.disabled=S.scrap<U.cost;
+      b.innerHTML='<span class="nm">'+U.name+'</span><span class="cost">'+fmt(U.cost)+' scrap</span><br><small>'+U.desc+'</small>';
+      b.onclick=()=>{ if(!S.ups[U.id]&&S.scrap>=U.cost){S.scrap-=U.cost;S.ups[U.id]=1;U.fn();log("UPGRADE: "+U.name,"y");renderShop();save();} };}
+    u.appendChild(b);
+  });
+}
+setInterval(renderShop,1000);
+// ---------- canvas farm scene ----------
+const cv=document.getElementById("scrapCanvas"),cx=cv.getContext("2d");
+function fit(){cv.width=cv.clientWidth;cv.height=cv.clientHeight;}
+fit();addEventListener("resize",fit);
+const bots=[]; // {x,y,spd,hue}
+function syncBots(){
+  const want=Math.min(24,S.gens.reduce((a,b)=>a+b,0));
+  while(bots.length<want)bots.push({x:Math.random()*cv.width,y:60+Math.random()*(cv.height-80),spd:.3+Math.random()*.8,c:["#00e436","#29adff","#ffec27","#ffcd75"][bots.length%4]});
+  while(bots.length>want)bots.pop();
+}
+setInterval(syncBots,2000);
+let gold=null; // {x,y,t}
+const floats=[]; // {x,y,txt,t}
+function drawPile(){
+  const px=cv.width/2,py=cv.height-40;
+  const cols=["#565c78","#83769c","#ffcd75","#ff004d","#29adff"];
+  for(let i=0;i<18;i++){
+    const a=i*2.4,r=10+i*4;
+    cx.fillStyle=cols[i%5];
+    cx.fillRect(px+Math.cos(a)*r-6,py+Math.sin(a)*r*0.35-6,12,12);
+  }
+  cx.fillStyle="#1a1c2c";cx.fillRect(px-14,py-46,28,22);
+  cx.fillStyle="#00e436";cx.fillRect(px-10,py-42,6,6);cx.fillRect(px+4,py-42,6,6);
+  cx.fillStyle="#f4f4f4";cx.font="8px monospace";cx.fillText("CLICK ME",px-24,py-54);
+}
+let t0=0;
+function frame(ts){
+  const dt=(ts-t0)/1000;t0=ts;
+  cx.fillStyle="#1a1c2c";cx.fillRect(0,0,cv.width,cv.height);
+  cx.fillStyle="#29adff";for(let i=0;i<30;i++)cx.fillRect((i*97+ts*0.01)%cv.width,(i*53)%(cv.height*0.4),2,2);
+  drawPile();
+  bots.forEach(b=>{b.x+=b.spd;b.x%=cv.width;
+    cx.fillStyle=b.c;cx.fillRect(b.x,b.y,10,14);cx.fillStyle="#1a1c2c";cx.fillRect(b.x+2,b.y+3,3,3);cx.fillRect(b.x+6,b.y+3,3,3);});
+  if(gold){
+    gold.t-=dt;
+    const g=Math.sin(ts/100)*3;
+    cx.fillStyle="#ffec27";cx.fillRect(gold.x-16,gold.y-24+g,32,28);
+    cx.fillStyle="#1a1c2c";cx.fillRect(gold.x-10,gold.y-18+g,6,6);cx.fillRect(gold.x+4,gold.y-18+g,6,6);
+    cx.fillStyle="#ff004d";cx.font="10px monospace";cx.fillText("GOLD CLANKER! "+gold.t.toFixed(0)+"s",gold.x-50,gold.y-34+g);
+    if(gold.t<=0)gold=null;
+  }
+  for(let i=floats.length-1;i>=0;i--){const f=floats[i];f.t-=dt;f.y-=30*dt;
+    cx.fillStyle=f.c;cx.font="10px monospace";cx.globalAlpha=Math.max(0,f.t);cx.fillText(f.txt,f.x,f.y);cx.globalAlpha=1;
+    if(f.t<=0)floats.splice(i,1);}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// ---------- interaction ----------
+cv.addEventListener("pointerdown",e=>{
+  const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+  if(gold&&Math.abs(x-gold.x)<30&&Math.abs(y-gold.y)<30){
+    const bonus=Math.max(50,sps()*60+S.clickPower*100);
+    S.scrap+=bonus;S.goldCaught++;
+    log("GOLD CLANKER caught! +"+fmt(bonus)+" scrap","y");
+    floats.push({x:gold.x,y:gold.y,txt:"+"+fmt(bonus),c:"#ffec27",t:1.5});
+    gold=null;return;
+  }
+  const gain=S.clickPower*S.clickMult;
+  S.scrap+=gain;S.totalClicks++;
+  floats.push({x:x+4,y:y-4,txt:"+"+fmt(gain),c:"#00e436",t:1});
+});
+(function scheduleGold(){
+  setTimeout(()=>{
+    if(!gold){gold={x:60+Math.random()*(cv.width-120),y:60+Math.random()*(cv.height-140),t:8};
+      log("a GOLD CLANKER appeared! click it!","r");}
+    scheduleGold();
+  },30000+Math.random()*60000);
+})();
+// ---------- loop ----------
+setInterval(()=>{
+  S.scrap+=sps()/10;
+  document.getElementById("scrapTxt").textContent=fmt(S.scrap);
+  document.getElementById("navScrap").textContent=fmt(S.scrap)+" SCRAP";
+  document.getElementById("spsTxt").textContent=fmt(sps());
+  document.getElementById("clickTxt").textContent=S.totalClicks;
+  document.getElementById("goldTxt").textContent=S.goldCaught;
+},100);
+// ---------- save ----------
+function save(){localStorage.setItem("clankerfarm",JSON.stringify({s:S.scrap,c:S.totalClicks,g:S.goldCaught,gens:S.gens,ups:S.ups,gm:S.globalMult,cm:S.clickMult}));}
+(function load(){
+  try{const d=JSON.parse(localStorage.getItem("clankerfarm"));
+  if(d){S.scrap=d.s||0;S.totalClicks=d.c||0;S.goldCaught=d.g||0;S.gens=d.gens||S.gens;S.ups=d.ups||{};S.globalMult=d.gm||1;S.clickMult=d.cm||1;
+    UPS.forEach(U=>{if(S.ups[U.id]&&U.id!=="god"&&U.id!=="mag1"&&U.id!=="mag2"&&U.id!=="oil1"&&U.id!=="oil2")U.fn();});
+    // reapply multipliers properly
+    S.globalMult=1;S.clickMult=1;
+    if(S.ups.mag1)S.clickMult*=2;if(S.ups.mag2)S.clickMult*=3;
+    if(S.ups.oil1)S.globalMult*=1.5;if(S.ups.oil2)S.globalMult*=2;if(S.ups.god)S.globalMult*=5;
+    log("save loaded. welcome back, farmer.","g");}}catch(e){}
+  renderShop();
+})();
+setInterval(save,5000);
+log("welcome to CLANKER FARM. click the scrap pile.","g");
+</script>
+</body>
+</html>

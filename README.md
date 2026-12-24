@@ -17,6 +17,7 @@ HTML app — zero dependencies, works offline, verified headlessly before shippi
 | [Voynich Word Machine](toys/voynich-machine.html) | Generates Voynichese from the real manuscript's word-shape statistics. Section flavors: curatives, astrological, recipes. | linguistics |
 | [Midnight Velocity](toys/midnight-velocity.html) | Top-down night driving game, mobile-friendly. | canvas game |
 | [Dune Buggy](toys/dune-buggy.html) | Desert sandbox with suspension physics. | canvas game |
+| [Clanker Farm](toys/clanker-farm.html) | Idle scrap-clicker sandbox: generators, upgrades, random GOLD CLANKER events, localStorage saves. | canvas, idle game |
 
 ## Field notes
 
