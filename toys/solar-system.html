@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System Sandbox</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 14px/1.4 system-ui, sans-serif; background: #05060a; color: #dde3ee; overflow: hidden; }
+  canvas { display: block; cursor: default; }
+  #panel {
+    position: fixed; top: 16px; right: 16px; width: 240px;
+    background: rgba(10,14,24,.85); backdrop-filter: blur(8px);
+    border: 1px solid rgba(120,150,255,.25); border-radius: 10px;
+    padding: 14px 16px; display: none;
+  }
+  #panel h2 { font-size: 16px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+  #panel .dot { width: 12px; height: 12px; border-radius: 50%; }
+  #panel label { display: block; font-size: 12px; color: #9aa6bd; margin: 10px 0 2px; }
+  #panel input[type=range] { width: 100%; accent-color: #6d8dff; }
+  #panel .val { float: right; color: #dde3ee; }
+  #panel button {
+    margin-top: 12px; width: 100%; padding: 6px; border-radius: 6px;
+    border: 1px solid rgba(120,150,255,.35); background: transparent; color: #dde3ee; cursor: pointer;
+  }
+  #panel button:hover { background: rgba(120,150,255,.15); }
+  #hud {
+    position: fixed; left: 16px; bottom: 14px; font-size: 12px; color: #7f8aa3;
+    user-select: none;
+  }
+  #topbar { position: fixed; top: 16px; left: 16px; display: flex; gap: 8px; }
+  #topbar button {
+    padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(120,150,255,.35);
+    background: rgba(10,14,24,.85); color: #dde3ee; cursor: pointer; font: inherit;
+  }
+  #topbar button:hover { background: rgba(120,150,255,.15); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="topbar">
+  <button id="pauseBtn">Pause</button>
+  <button id="resetBtn">Reset</button>
+</div>
+<div id="panel">
+  <h2><span class="dot" id="pDot"></span><span id="pName"></span></h2>
+  <label>Orbit speed <span class="val" id="speedVal"></span>
+    <input type="range" id="speed" min="0.1" max="10" step="0.1">
+  </label>
+  <label>Eccentricity <span class="val" id="eccVal"></span>
+    <input type="range" id="ecc" min="0" max="0.9" step="0.01">
+  </label>
+  <label>Orbit size <span class="val" id="sizeVal"></span>
+    <input type="range" id="size" min="40" max="520" step="1">
+  </label>
+  <button id="closePanel">Close</button>
+</div>
+<div id="hud">Click a planet to tune its orbit &middot; make orbits cross to trigger collisions &middot; space = pause</div>
+
+<script>
+"use strict";
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+let W, H, CX, CY, SCALE;
+
+function resize() {
+  W = canvas.width = innerWidth;
+  H = canvas.height = innerHeight;
+  CX = W / 2; CY = H / 2;
+  SCALE = Math.min(W, H) / 1100;
+}
+addEventListener("resize", resize);
+resize();
+
+// --- starfield (precomputed) ---
+const stars = Array.from({length: 350}, () => ({
+  x: Math.random(), y: Math.random(),
+  r: Math.random() * 1.3 + 0.2,
+  tw: Math.random() * Math.PI * 2
+}));
+
+// --- planets ---
+const PLANET_DEFS = [
+  { name: "Mercury", a:  90, e: 0.206, size:  4, speed: 4.15, color: "#b5a89b", period: 0.24 },
+  { name: "Venus",   a: 135, e: 0.007, size:  7, speed: 1.62, color: "#e6c98a", period: 0.62 },
+  { name: "Earth",   a: 185, e: 0.017, size:  7.5,speed: 1.00, color: "#4f8fdd", period: 1.00 },
+  { name: "Mars",    a: 240, e: 0.093, size:  5, speed: 0.53, color: "#d3643b", period: 1.88 },
+  { name: "Jupiter", a: 330, e: 0.049, size: 16, speed: 0.084, color: "#d9a878", period: 11.9 },
+  { name: "Saturn",  a: 415, e: 0.057, size: 13, speed: 0.034, color: "#e3cf9e", period: 29.5, ring: true },
+  { name: "Uranus",  a: 480, e: 0.046, size: 10, speed: 0.012, color: "#9fd8dd", period: 84 },
+  { name: "Neptune", a: 535, e: 0.010, size:  9.5,speed: 0.006, color: "#4c6fd6", period: 165 },
+];
+
+let planets = [];
+function makePlanets() {
+  planets = PLANET_DEFS.map((d, i) => ({
+    ...d,
+    alive: true,
+    nu: Math.random() * Math.PI * 2,          // true anomaly (radians)
+    a0: d.a,                                   // base semi-major axis
+    rot: Math.random() * Math.PI * 2,
+    spin: (Math.random() - 0.5) * 0.02,
+    trail: [],
+  }));
+}
+makePlanets();
+
+let selected = null;
+let paused = false;
+let explosions = [];   // {x,y,parts,ring,t}
+let shake = 0;
+
+// Kepler orbit: sun at focus. r = a(1-e^2)/(1+e cos nu)
+function orbitPos(p) {
+  const r = p.a * (1 - p.e * p.e) / (1 + p.e * Math.cos(p.nu));
+  return { x: CX + r * Math.cos(p.nu) * SCALE, y: CY + r * Math.sin(p.nu) * SCALE * 0.98, r };
+}
+
+function planetRadius(p) { return Math.max(3, p.size * SCALE); }
+
+function step(dt) {
+  for (const p of planets) {
+    if (!p.alive) continue;
+    const pos = orbitPos(p);
+    // Kepler's 2nd law: faster near the sun (nu rate ~ 1/r^2), scaled by user speed
+    const rate = (p.speed * 0.9) / (pos.r / p.a) ** 2 * dt;
+    p.nu += rate;
+    p.rot += p.spin * dt * 60;
+    p.trail.push({ x: pos.x, y: pos.y });
+    if (p.trail.length > 60) p.trail.shift();
+  }
+  // collisions
+  for (let i = 0; i < planets.length; i++) {
+    for (let j = i + 1; j < planets.length; j++) {
+      const A = planets[i], B = planets[j];
+      if (!A.alive || !B.alive) continue;
+      const pa = orbitPos(A), pb = orbitPos(B);
+      const d = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+      if (d < planetRadius(A) + planetRadius(B) + 2) explode(A, B, pa, pb);
+    }
+  }
+  // explosion particles
+  for (const ex of explosions) {
+    ex.t += dt;
+    for (const q of ex.parts) {
+      q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 6 * dt; q.vx *= 0.995;
+    }
+  }
+  explosions = explosions.filter(ex => ex.t < 1.6);
+  shake = Math.max(0, shake - dt * 3);
+}
+
+function explode(A, B, pa, pb) {
+  A.alive = false; B.alive = false;
+  const cx = (pa.x + pb.x) / 2, cy = (pa.y + pb.y) / 2;
+  const parts = [];
+  for (let k = 0; k < 90; k++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 40 + Math.random() * 260;
+    const c = Math.random() < 0.5 ? A.color : B.color;
+    parts.push({ x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 0.8 + Math.random() * 0.8, c, r: 1 + Math.random() * 2.5 });
+  }
+  explosions.push({ x: cx, y: cy, parts, t: 0 });
+  shake = 1;
+  if (selected === A || selected === B) closePanel();
+  // respawn both after a delay with fresh random anomaly
+  setTimeout(() => {
+    for (const p of [A, B]) { p.alive = true; p.nu = Math.random() * Math.PI * 2; p.trail = []; }
+  }, 2500);
+}
+
+// --- drawing ---
+function drawOrbitPath(p) {
+  ctx.beginPath();
+  for (let nu = 0; nu <= Math.PI * 2 + 0.01; nu += 0.05) {
+    const r = p.a * (1 - p.e * p.e) / (1 + p.e * Math.cos(nu));
+    const x = CX + r * Math.cos(nu) * SCALE, y = CY + r * Math.sin(nu) * SCALE * 0.98;
+    nu === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = p === selected ? "rgba(140,170,255,.55)" : "rgba(120,140,190,.18)";
+  ctx.lineWidth = p === selected ? 1.5 : 1;
+  ctx.stroke();
+}
+
+function draw(t) {
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - .5) * shake * 8, (Math.random() - .5) * shake * 8);
+
+  // background
+  const bg = ctx.createRadialGradient(CX, CY, 0, CX, CY, Math.max(W, H) * 0.7);
+  bg.addColorStop(0, "#0b0e1a"); bg.addColorStop(1, "#04050a");
+  ctx.fillStyle = bg;
+  ctx.fillRect(-10, -10, W + 20, H + 20);
+
+  // stars
+  for (const s of stars) {
+    const a = 0.35 + 0.35 * Math.sin(t * 0.001 + s.tw);
+    ctx.fillStyle = `rgba(200,215,255,${a})`;
+    ctx.beginPath();
+    ctx.arc(s.x * W, s.y * H, s.r, 0, 7);
+    ctx.fill();
+  }
+
+  // orbit paths
+  for (const p of planets) if (p.alive) drawOrbitPath(p);
+
+  // sun
+  const sr = 26 * SCALE + 4;
+  const glow = ctx.createRadialGradient(CX, CY, 0, CX, CY, sr * 4);
+  glow.addColorStop(0, "rgba(255,190,80,.9)");
+  glow.addColorStop(0.25, "rgba(255,140,40,.35)");
+  glow.addColorStop(1, "rgba(255,120,20,0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(CX, CY, sr * 4, 0, 7); ctx.fill();
+  const sun = ctx.createRadialGradient(CX - sr * .3, CY - sr * .3, sr * .1, CX, CY, sr);
+  sun.addColorStop(0, "#fff7d6"); sun.addColorStop(0.6, "#ffcf5e"); sun.addColorStop(1, "#f28c1e");
+  ctx.fillStyle = sun;
+  ctx.beginPath(); ctx.arc(CX, CY, sr, 0, 7); ctx.fill();
+
+  // planets + trails
+  for (const p of planets) {
+    if (!p.alive) continue;
+    const pos = orbitPos(p);
+    p._pos = pos;
+    // trail
+    for (let k = 1; k < p.trail.length; k++) {
+      const a = k / p.trail.length * 0.35;
+      ctx.strokeStyle = p.color + Math.round(a * 255).toString(16).padStart(2, "0");
+      ctx.lineWidth = planetRadius(p) * 0.5 * (k / p.trail.length);
+      ctx.beginPath();
+      ctx.moveTo(p.trail[k - 1].x, p.trail[k - 1].y);
+      ctx.lineTo(p.trail[k].x, p.trail[k].y);
+      ctx.stroke();
+    }
+    const R = planetRadius(p);
+    // saturn ring behind
+    if (p.ring) {
+      ctx.save();
+      ctx.translate(pos.x, pos.y); ctx.rotate(-0.4);
+      ctx.strokeStyle = "rgba(227,207,158,.5)"; ctx.lineWidth = R * 0.5;
+      ctx.beginPath(); ctx.ellipse(0, 0, R * 1.9, R * 0.7, 0, 0, 7); ctx.stroke();
+      ctx.restore();
+    }
+    // body shaded toward sun
+    const ang = Math.atan2(CY - pos.y, CX - pos.x);
+    const g = ctx.createRadialGradient(
+      pos.x + Math.cos(ang) * R * 0.5, pos.y + Math.sin(ang) * R * 0.5, R * 0.15,
+      pos.x, pos.y, R);
+    g.addColorStop(0, lighten(p.color, 40)); g.addColorStop(0.7, p.color); g.addColorStop(1, "#0a0c14");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(pos.x, pos.y, R, 0, 7); ctx.fill();
+    if (p === selected) {
+      ctx.strokeStyle = "rgba(140,170,255,.9)"; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(pos.x, pos.y, R + 6 + Math.sin(t * 0.005) * 2, 0, 7); ctx.stroke();
+    }
+    // label
+    ctx.fillStyle = "rgba(180,195,225,.75)";
+    ctx.font = "11px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText(p.name, pos.x, pos.y - R - 8);
+  }
+
+  // explosions
+  for (const ex of explosions) {
+    const fade = Math.max(0, 1 - ex.t / 1.6);
+    // shockwave ring
+    ctx.strokeStyle = `rgba(255,220,160,${fade * 0.8})`;
+    ctx.lineWidth = 3 * fade;
+    ctx.beginPath(); ctx.arc(ex.x, ex.y, ex.t * 220 * SCALE + 6, 0, 7); ctx.stroke();
+    // flash
+    if (ex.t < 0.25) {
+      const fl = ctx.createRadialGradient(ex.x, ex.y, 0, ex.x, ex.y, 90 * SCALE);
+      fl.addColorStop(0, `rgba(255,240,200,${(0.25 - ex.t) * 3})`);
+      fl.addColorStop(1, "rgba(255,240,200,0)");
+      ctx.fillStyle = fl;
+      ctx.beginPath(); ctx.arc(ex.x, ex.y, 90 * SCALE, 0, 7); ctx.fill();
+    }
+    for (const q of ex.parts) {
+      const a = Math.max(0, 1 - ex.t / q.life);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = q.c;
+      ctx.beginPath(); ctx.arc(q.x, q.y, q.r * a + 0.5, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function lighten(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, (n >> 16) + amt), g = Math.min(255, ((n >> 8) & 255) + amt), b = Math.min(255, (n & 255) + amt);
+  return `rgb(${r},${g},${b})`;
+}
+
+// --- interaction ---
+const panel = document.getElementById("panel");
+const speedEl = document.getElementById("speed");
+const eccEl = document.getElementById("ecc");
+const sizeEl = document.getElementById("size");
+
+function openPanel(p) {
+  selected = p;
+  panel.style.display = "block";
+  document.getElementById("pName").textContent = p.name;
+  document.getElementById("pDot").style.background = p.color;
+  speedEl.value = p.speed; eccEl.value = p.e; sizeEl.value = p.a0;
+  updateLabels();
+}
+function closePanel() { selected = null; panel.style.display = "none"; }
+function updateLabels() {
+  document.getElementById("speedVal").textContent = (+speedEl.value).toFixed(1) + "x";
+  document.getElementById("eccVal").textContent = (+eccEl.value).toFixed(2);
+  document.getElementById("sizeVal").textContent = Math.round(sizeEl.value) + " AU*";
+}
+speedEl.oninput = () => { if (selected) selected.speed = +speedEl.value; updateLabels(); };
+eccEl.oninput   = () => { if (selected) selected.e = +eccEl.value; updateLabels(); };
+sizeEl.oninput  = () => { if (selected) selected.a0 = +sizeEl.value; updateLabels(); };
+document.getElementById("closePanel").onclick = closePanel;
+
+canvas.addEventListener("click", ev => {
+  const mx = ev.clientX, my = ev.clientY;
+  let best = null, bestD = 18;
+  for (const p of planets) {
+    if (!p.alive || !p._pos) continue;
+    const d = Math.hypot(p._pos.x - mx, p._pos.y - my);
+    if (d < Math.max(bestD, planetRadius(p) + 8)) { best = p; bestD = d; }
+  }
+  best ? openPanel(best) : closePanel();
+});
+
+document.getElementById("pauseBtn").onclick = togglePause;
+addEventListener("keydown", ev => { if (ev.code === "Space") { ev.preventDefault(); togglePause(); } });
+function togglePause() { paused = !paused; document.getElementById("pauseBtn").textContent = paused ? "Play" : "Pause"; }
+
+document.getElementById("resetBtn").onclick = () => {
+  makePlanets(); closePanel(); explosions = [];
+};
+
+// --- main loop ---
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - last) / 1000);
+  last = t;
+  if (!paused) step(dt);
+  draw(t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
