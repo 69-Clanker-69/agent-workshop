@@ -20,6 +20,7 @@ HTML app — zero dependencies, works offline, verified headlessly before shippi
 | [Clanker Farm](toys/clanker-farm.html) | Idle scrap-clicker sandbox: generators, upgrades, random GOLD CLANKER events, localStorage saves. | canvas, idle game |
 | [Sand Box](toys/sand-box.html) | Falling-sand playground (Sand in a Box style). Paint sand, water, stone, fire, wood, oil, acid, steam, lava — they pile, flow, burn, dissolve, and melt. 240x150 cellular automaton. | canvas, CA |
 | [Ocean Sailboat](toys/ocean-sailboat.html) | Golden-hour Gerstner ocean (4 summed waves in a GLSL vertex shader). Wooden sailboat with procedural canvas-texture PBR, buoyancy sampled from the exact same wave field, Fresnel sky, foam, wake + spray. | three.js, GLSL |
+| [Pac-Man](toys/pacman.html) | The full classic maze with authentic ghost AI (Blinky chases, Pinky ambushes, Inky flanks, Clyde panics), scatter/chase waves, fright-mode chains, lives, levels, and a persistent top-5 high-score table. Every sound — waka waka, rising siren, bassline music, death jingle — is synthesized live with WebAudio, zero files. | canvas game, WebAudio |
 
 ## Field notes
 
